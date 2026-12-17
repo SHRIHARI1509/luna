@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type * as CesiumNS from "cesium";
 import { AlertTriangle, KeyRound, Loader2 } from "lucide-react";
+import { DEFAULT_BACKEND_URL } from "@/lib/api/client";
 import { LUNAR_RADIUS_M, normalizeLonEast180 } from "@/lib/lunar/coordinates";
 import {
   LUNAR_CRATERS,
@@ -289,7 +290,7 @@ export default function ExplorationMoonViewer({
         }
 
         // Pre-mount Satellite View layers (Global LROC WAC + Regional High-Res LROC NAC)
-        const apiBase = (process.env.NEXT_PUBLIC_LUNARIS_API_URL ?? "http://127.0.0.1:8000").replace(/\/+$/, "");
+        const apiBase = DEFAULT_BACKEND_URL.replace(/\/+$/, "");
         for (const spec of SATELLITE_LAYERS) {
           const rect = Cesium.Rectangle.fromDegrees(...spec.bounds);
           if (spec.wmtsLayerId) {

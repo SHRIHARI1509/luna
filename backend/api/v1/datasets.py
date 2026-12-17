@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 
+from backend.auth.identity import issue_upload_ticket
 from backend.api.dependencies import (
     AppContainer,
     authorize_dataset_access,
@@ -75,6 +76,16 @@ def get_dataset_preview(
     clamped = max(64, min(1024, int(max_dim)))
     png_bytes = container.dataset_service.get_preview_png(dataset_id, max_dim=clamped)
     return Response(content=png_bytes, media_type="image/png")
+
+
+@router.post("/upload-ticket")
+def create_upload_ticket(
+    actor: dict = Depends(require_mutation_access),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, object]:
+    """Mint a short-lived single-purpose ticket so >4MB uploads bypass Vercel's serverless cap securely."""
+    ticket, ttl = issue_upload_ticket(container.settings, str(actor.get("actor_id") or "operator"), ttl_sec=120)
+    return {"ticket": ticket, "expires_in_sec": ttl, "upload_url_path": "/v1/datasets/upload"}
 
 
 @router.post("/upload", response_model=DatasetUploadResponse, status_code=status.HTTP_201_CREATED)

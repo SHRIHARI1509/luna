@@ -55,8 +55,16 @@ import type {
   VisualizationLayerRegistryResponse,
 } from "@/types/lunaris";
 
+const _ENV_BACKEND_URL = (
+  process.env.NEXT_PUBLIC_API_URL ||
+  process.env.NEXT_PUBLIC_LUNARIS_API_URL ||
+  "http://127.0.0.1:8000"
+).replace(/\/+$/, "");
+
 export const DEFAULT_BACKEND_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, "") || "http://127.0.0.1:8000";
+  typeof window !== "undefined" && process.env.NEXT_PUBLIC_USE_BACKEND_PROXY === "true"
+    ? "/api/lunaris"
+    : _ENV_BACKEND_URL;
 
 export class LunarisApiError extends Error {
   status: number;
@@ -232,7 +240,35 @@ export class LunarisApiClient {
     );
   }
 
-  uploadDataset(formData: FormData, opts?: ApiRequestOptions): Promise<DatasetUploadResponse> {
+  async uploadDataset(formData: FormData, opts?: ApiRequestOptions): Promise<DatasetUploadResponse> {
+    let totalBytes = 0;
+    for (const val of formData.values()) {
+      if (typeof File !== "undefined" && val instanceof File) {
+        totalBytes += val.size;
+      }
+    }
+    const VERCEL_SAFE_LIMIT = 4 * 1024 * 1024; // 4 MB (under Vercel 4.5 MB serverless cap)
+    if (this.baseUrl === "/api/lunaris" && totalBytes > VERCEL_SAFE_LIMIT && _ENV_BACKEND_URL) {
+      const ticketRes = await this.requestJson<{ ticket: string; expires_in_sec: number }>(
+        "/v1/datasets/upload-ticket",
+        { method: "POST", isIdempotent: false },
+        { ...opts, timeoutMs: 15000 }
+      );
+      const directRes = await fetch(`${_ENV_BACKEND_URL}/v1/datasets/upload`, {
+        method: "POST",
+        headers: {
+          "X-Lunaris-Upload-Ticket": ticketRes.ticket,
+          "X-Correlation-ID": generateCorrelationId(),
+        },
+        body: formData,
+        signal: opts?.signal,
+      });
+      if (!directRes.ok) {
+        const text = await directRes.text().catch(() => directRes.statusText);
+        throw new LunarisApiError({ status: directRes.status, code: "UPLOAD_ERROR", detail: text });
+      }
+      return (await directRes.json()) as DatasetUploadResponse;
+    }
     return this.requestJson<DatasetUploadResponse>(
       "/v1/datasets/upload",
       { method: "POST", body: formData, isIdempotent: false },

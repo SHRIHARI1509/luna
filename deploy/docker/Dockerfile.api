@@ -1,35 +1,45 @@
-# LUNARIS V3.1 Stage 04F API Container Blueprint (Cloud / Linux Deployment)
-# NOTE: Not executed on the Windows development laptop (Docker Engine not installed on host).
+# LUNARIS V3.1 Cloud API Container (Railway / Linux CPU Deployment)
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     LUNARIS_HOST=0.0.0.0 \
-    LUNARIS_PORT=8000
+    LUNARIS_PORT=8000 \
+    HF_HOME=/app/.cache/huggingface
 
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libgdal-dev gdal-bin libgl1 libglib2.0-0 \
+    libgdal-dev gdal-bin libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements-geo.txt /app/
-RUN pip install --no-cache-dir \
-    fastapi uvicorn[standard] pydantic pydantic-settings httpx python-multipart \
-    sqlalchemy psycopg[binary] boto3 PyJWT redis rq pillow numpy scipy shapely rasterio pyproj \
-    ultralytics
+COPY backend/requirements.txt /app/backend/requirements.txt
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu \
+    torch torchvision \
+    && pip install --no-cache-dir -r /app/backend/requirements.txt \
+    pillow numpy scipy shapely rasterio pyproj matplotlib \
+    opencv-python-headless ultralytics sahi transformers faiss-cpu
+
+# Pre-bake CLIP domain gate model so runtime never downloads from HuggingFace
+RUN python -c "from transformers import CLIPModel, CLIPProcessor; CLIPModel.from_pretrained('openai/clip-vit-base-patch32'); CLIPProcessor.from_pretrained('openai/clip-vit-base-patch32')"
 
 COPY backend /app/backend
 COPY science /app/science
 COPY ml /app/ml
+COPY runs /app/runs
+COPY scientific_data/reference_index /app/scientific_data/reference_index
+COPY scientific_data/sample_regions /app/scientific_data/sample_regions
+COPY scientific_data/manifests /app/scientific_data/manifests
 
-# Non-root runtime user
-RUN useradd --create-home --shell /bin/bash lunaris && chown -R lunaris:lunaris /app
+# Non-root runtime user and persistent runtime_data mount point
+RUN mkdir -p /app/backend/runtime_data \
+    && useradd --create-home --shell /bin/bash lunaris \
+    && chown -R lunaris:lunaris /app
 USER lunaris
 
 EXPOSE 8000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD sh -c "python -c \"import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8000') + '/health', timeout=3)\""
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
 

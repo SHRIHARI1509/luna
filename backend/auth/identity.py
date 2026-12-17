@@ -1,8 +1,11 @@
 """Caller Identity Resolution for LOCAL_DEMO, Token & Supabase Cloud Modes (Tasks 04-05)."""
 from __future__ import annotations
 
+import hashlib
 import hmac
 import re
+import secrets
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -36,6 +39,51 @@ class CallerIdentity:
         }
 
 
+_EPHEMERAL_TICKET_KEY = secrets.token_bytes(32)
+
+
+def _upload_ticket_key(settings: BackendSettings) -> bytes:
+    if settings.api_token:
+        return hashlib.sha256(f"lunaris-upload:{settings.api_token}".encode("utf-8")).digest()
+    if settings.supabase_jwt_secret:
+        return hashlib.sha256(f"lunaris-upload:{settings.supabase_jwt_secret}".encode("utf-8")).digest()
+    return _EPHEMERAL_TICKET_KEY
+
+
+def issue_upload_ticket(settings: BackendSettings, actor_id: str, ttl_sec: int = 120) -> tuple[str, int]:
+    """Issue a short-lived HMAC-SHA256 ticket scoped strictly to POST /v1/datasets/upload."""
+    exp = int(time.time()) + max(30, min(300, int(ttl_sec)))
+    safe_actor = re.sub(r"[^A-Za-z0-9._:\-]", "_", actor_id)[:64] or "operator"
+    payload = f"{exp}.{safe_actor}"
+    sig = hmac.new(_upload_ticket_key(settings), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}", exp - int(time.time())
+
+
+def verify_upload_ticket(ticket: str, settings: BackendSettings) -> CallerIdentity:
+    """Validate a short-lived direct-upload ticket without exposing LUNARIS_API_TOKEN."""
+    parts = (ticket or "").strip().split(".")
+    if len(parts) != 3:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed upload ticket.")
+    exp_str, actor_id, sig = parts
+    try:
+        exp = int(exp_str)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid upload ticket expiry.") from exc
+    if int(time.time()) > exp:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Upload ticket expired.")
+    payload = f"{exp_str}.{actor_id}"
+    expected_sig = hmac.new(_upload_ticket_key(settings), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid upload ticket signature.")
+    return CallerIdentity(
+        actor_id=actor_id,
+        auth_mode="upload_ticket",
+        authenticated=True,
+        role="RESEARCHER",
+        project_roles={"proj_default": "RESEARCHER"},
+    )
+
+
 def resolve_identity_from_request(
     request: Request,
     settings: BackendSettings,
@@ -44,6 +92,10 @@ def resolve_identity_from_request(
     membership_lookup: Any | None = None,
 ) -> CallerIdentity:
     """Verify caller identity strictly according to active deployment/auth profile."""
+    upload_ticket = request.headers.get("x-lunaris-upload-ticket", "").strip()
+    if upload_ticket and request.method.upper() == "POST" and request.url.path == "/v1/datasets/upload":
+        return verify_upload_ticket(upload_ticket, settings)
+
     auth_header = request.headers.get("authorization", "")
 
     if settings.auth_mode == "token":
